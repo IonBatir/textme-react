@@ -1,212 +1,239 @@
-import { auth, firestore, storage, initializeApp } from "firebase";
-import firebaseConfig from "./firebaseConfig";
+import { initializeApp } from "firebase/app";
+import {
+  getAuth,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword
+} from "firebase/auth";
+import {
+  getFirestore,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  addDoc,
+  updateDoc,
+  query,
+  where,
+  orderBy,
+  onSnapshot,
+  Timestamp
+} from "firebase/firestore";
+import { getStorage, ref, uploadBytes, getDownloadURL } from "firebase/storage";
 
-initializeApp(firebaseConfig);
+const firebaseConfig = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "demo-api-key",
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || "demo.firebaseapp.com",
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || "demo-project",
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || "demo.appspot.com",
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || "000000000000",
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || "1:000000000000:web:000000000000"
+};
 
-const usersRef = firestore().collection("users");
-const conversationsRef = firestore().collection("conversations");
+const app = initializeApp(firebaseConfig);
+export const auth = getAuth(app);
+export const db = getFirestore(app);
+export const storage = getStorage(app);
 
-const fetchUser = userId =>
-  usersRef
-    .doc(userId)
-    .get()
-    .then(doc =>
-      doc.exists
-        ? Promise.resolve({ ...doc.data(), id: doc.id })
-        : Promise.reject(new Error("No such document!"))
-    );
+const usersRef = collection(db, "users");
+const conversationsRef = collection(db, "conversations");
 
-export const fetchProfile = () => fetchUser(auth().currentUser.uid);
+export { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword };
+
+const fetchUser = async userId => {
+  const snapshot = await getDoc(doc(usersRef, userId));
+  if (snapshot.exists()) {
+    return { ...snapshot.data(), id: snapshot.id };
+  }
+  throw new Error("No such document!");
+};
+
+export const fetchProfile = () => fetchUser(auth.currentUser.uid);
 
 export const updateStatus = status =>
-  usersRef.doc(auth().currentUser.uid).update({ status });
+  updateDoc(doc(usersRef, auth.currentUser.uid), { status });
 
 export const updateProfile = async profile => {
-  const { uid } = auth().currentUser;
-  return conversationsRef
-    .where("membersId", "array-contains", uid)
-    .get()
-    .then(querySnapshot => {
-      const conversations = [];
-      querySnapshot.forEach(doc =>
-        conversations.push({ ...doc.data(), id: doc.id })
-      );
-      const promises = conversations.map(conversation =>
-        conversationsRef.doc(conversation.id).update({
-          members: conversation.members.map(member =>
-            member.id === uid ? { ...member, ...profile } : member
-          )
-        })
-      );
-      return Promise.all([
-        usersRef.doc(auth().currentUser.uid).update(profile),
-        ...promises
-      ]);
-    });
+  const { uid } = auth.currentUser;
+  const q = query(conversationsRef, where("membersId", "array-contains", uid));
+  const querySnapshot = await getDocs(q);
+  const conversations = [];
+  querySnapshot.forEach(snapshot =>
+    conversations.push({ ...snapshot.data(), id: snapshot.id })
+  );
+  const promises = conversations.map(conversation =>
+    updateDoc(doc(conversationsRef, conversation.id), {
+      members: conversation.members.map(member =>
+        member.id === uid ? { ...member, ...profile } : member
+      )
+    })
+  );
+  return Promise.all([
+    updateDoc(doc(usersRef, auth.currentUser.uid), profile),
+    ...promises
+  ]);
 };
 
 export const uploadAvatar = async avatar => {
-  const fileName = `${auth().currentUser.uid}.${avatar.fileName
-    .split(".")
-    .pop()}`;
-  const avatarRef = storage().ref(`avatars/${fileName}`);
-  return avatarRef
-    .putFile(avatar.uri)
-    .then(() => avatarRef.getDownloadURL())
-    .then(url =>
-      updateProfile({ avatarURL: url })
-        .then(() => Promise.resolve(url))
-        .catch(error => Promise.reject(error))
-    );
+  const ext = avatar.name ? avatar.name.split(".").pop() : "jpg";
+  const fileName = `${auth.currentUser.uid}.${ext}`;
+  const avatarRef = ref(storage, `avatars/${fileName}`);
+  await uploadBytes(avatarRef, avatar);
+  const url = await getDownloadURL(avatarRef);
+  await updateProfile({ avatarURL: url });
+  return url;
 };
 
-export const fetchContacts = () =>
-  usersRef.get().then(querySnapshot => {
-    const users = [];
-    const { uid } = auth().currentUser;
-    querySnapshot.forEach(
-      doc => doc.id !== uid && users.push({ ...doc.data(), id: doc.id })
-    );
-    return Promise.resolve(users);
-  });
+export const fetchContacts = async () => {
+  const querySnapshot = await getDocs(usersRef);
+  const users = [];
+  const { uid } = auth.currentUser;
+  querySnapshot.forEach(
+    snapshot =>
+      snapshot.id !== uid && users.push({ ...snapshot.data(), id: snapshot.id })
+  );
+  return users;
+};
 
-export const fetchPersonalConversations = (successCallback, errorCallback) =>
-  conversationsRef
-    .where("membersId", "array-contains", auth().currentUser.uid)
-    .where("member_count", "==", 2)
-    .orderBy("lastTimestamp", "desc")
-    .onSnapshot(
-      querySnapshot => {
-        const conversations = [];
-        const { uid } = auth().currentUser;
-        querySnapshot.forEach(doc => {
-          const { members, lastFrom, lastMessage, lastTimestamp } = doc.data();
-          const partner = members.find(member => member.id !== uid);
-          conversations.push({
-            id: doc.id,
-            members,
-            my: lastFrom === uid,
-            name: partner.name,
-            avatar: partner.avatarURL,
-            lastMessage,
-            lastTimestamp: lastTimestamp && lastTimestamp.toDate()
-          });
-        });
-        successCallback(conversations);
-      },
-      error => errorCallback(error)
-    );
-
-export const fetchGroupConversations = (successCallback, errorCallback) =>
-  conversationsRef
-    .where("membersId", "array-contains", auth().currentUser.uid)
-    .where("member_count", ">", 2)
-    .orderBy("member_count")
-    .orderBy("lastTimestamp", "desc")
-    .onSnapshot(
-      querySnapshot => {
-        const conversations = [];
-        const { uid } = auth().currentUser;
-        querySnapshot.forEach(doc => {
-          const {
-            name,
-            members,
-            lastFrom,
-            avatarURL,
-            lastMessage,
-            lastTimestamp
-          } = doc.data();
-          conversations.push({
-            id: doc.id,
-            name,
-            members,
-            my: lastFrom === uid,
-            avatar: avatarURL,
-            lastMessage,
-            lastTimestamp: lastTimestamp && lastTimestamp.toDate()
-          });
-        });
-        successCallback(conversations);
-      },
-      error => errorCallback(error)
-    );
-
-export const fetchMessages = (conversation, successCallback, errorCallback) =>
-  conversationsRef
-    .doc(conversation.id)
-    .collection("messages")
-    .orderBy("timestamp")
-    .onSnapshot(
-      querySnapshot => {
-        const messages = [];
-        const { uid } = auth().currentUser;
-        querySnapshot.forEach(doc => {
-          const { from, text, timestamp } = doc.data();
-          const partner = conversation.members.find(
-            member => member.id === from
-          );
-          messages.push({
-            id: doc.id,
-            from,
-            my: from === uid,
-            avatar: partner.avatarURL,
-            timestamp: timestamp.toDate(),
-            text
-          });
-        });
-        successCallback(messages);
-      },
-      error => errorCallback(error)
-    );
-
-export const getConversationByPartnerId = partner =>
-  conversationsRef
-    .where("membersId", "array-contains", auth().currentUser.uid)
-    .get()
-    .then(querySnapshot => {
-      let conversation;
-      querySnapshot.forEach(doc => {
-        const data = doc.data();
-        if (data.membersId.includes(partner.id))
-          conversation = { ...data, id: doc.id };
-      });
-      return Promise.resolve(conversation);
-    });
-
-export const createConversation = partner =>
-  fetchUser(auth().currentUser.uid).then(async curUser => {
-    const { uid } = auth().currentUser;
-    const members = [
-      { id: uid, name: curUser.name, avatarURL: curUser.avatarURL },
-      { id: partner.id, name: partner.name, avatarURL: partner.avatarURL }
-    ];
-    return conversationsRef
-      .add({
-        members,
-        member_count: 2,
-        membersId: [uid, partner.id]
-      })
-      .then(doc =>
-        Promise.resolve({
-          id: doc.id,
+export const fetchPersonalConversations = (successCallback, errorCallback) => {
+  const q = query(
+    conversationsRef,
+    where("membersId", "array-contains", auth.currentUser.uid),
+    where("member_count", "==", 2),
+    orderBy("lastTimestamp", "desc")
+  );
+  return onSnapshot(
+    q,
+    querySnapshot => {
+      const conversations = [];
+      const { uid } = auth.currentUser;
+      querySnapshot.forEach(snapshot => {
+        const { members, lastFrom, lastMessage, lastTimestamp } = snapshot.data();
+        const partner = members.find(member => member.id !== uid);
+        conversations.push({
+          id: snapshot.id,
           members,
+          my: lastFrom === uid,
           name: partner.name,
-          avatar: partner.avatarURL
-        })
-      )
-      .catch(error => Promise.reject(error));
+          avatar: partner.avatarURL,
+          lastMessage,
+          lastTimestamp: lastTimestamp && lastTimestamp.toDate()
+        });
+      });
+      successCallback(conversations);
+    },
+    error => errorCallback(error)
+  );
+};
+
+export const fetchGroupConversations = (successCallback, errorCallback) => {
+  const q = query(
+    conversationsRef,
+    where("membersId", "array-contains", auth.currentUser.uid),
+    where("member_count", ">", 2),
+    orderBy("member_count"),
+    orderBy("lastTimestamp", "desc")
+  );
+  return onSnapshot(
+    q,
+    querySnapshot => {
+      const conversations = [];
+      const { uid } = auth.currentUser;
+      querySnapshot.forEach(snapshot => {
+        const {
+          name,
+          members,
+          lastFrom,
+          avatarURL,
+          lastMessage,
+          lastTimestamp
+        } = snapshot.data();
+        conversations.push({
+          id: snapshot.id,
+          name,
+          members,
+          my: lastFrom === uid,
+          avatar: avatarURL,
+          lastMessage,
+          lastTimestamp: lastTimestamp && lastTimestamp.toDate()
+        });
+      });
+      successCallback(conversations);
+    },
+    error => errorCallback(error)
+  );
+};
+
+export const fetchMessages = (conversation, successCallback, errorCallback) => {
+  const messagesRef = collection(conversationsRef, conversation.id, "messages");
+  const q = query(messagesRef, orderBy("timestamp"));
+  return onSnapshot(
+    q,
+    querySnapshot => {
+      const messages = [];
+      const { uid } = auth.currentUser;
+      querySnapshot.forEach(snapshot => {
+        const { from, text, timestamp } = snapshot.data();
+        const partner = conversation.members.find(member => member.id === from);
+        messages.push({
+          id: snapshot.id,
+          from,
+          my: from === uid,
+          avatar: partner && partner.avatarURL,
+          timestamp: timestamp.toDate(),
+          text
+        });
+      });
+      successCallback(messages);
+    },
+    error => errorCallback(error)
+  );
+};
+
+export const getConversationByPartnerId = async partner => {
+  const q = query(
+    conversationsRef,
+    where("membersId", "array-contains", auth.currentUser.uid)
+  );
+  const querySnapshot = await getDocs(q);
+  let conversation;
+  querySnapshot.forEach(snapshot => {
+    const data = snapshot.data();
+    if (data.membersId.includes(partner.id)) {
+      conversation = { ...data, id: snapshot.id };
+    }
   });
+  return conversation;
+};
+
+export const createConversation = async partner => {
+  const curUser = await fetchUser(auth.currentUser.uid);
+  const { uid } = auth.currentUser;
+  const members = [
+    { id: uid, name: curUser.name, avatarURL: curUser.avatarURL },
+    { id: partner.id, name: partner.name, avatarURL: partner.avatarURL }
+  ];
+  const created = await addDoc(conversationsRef, {
+    members,
+    member_count: 2,
+    membersId: [uid, partner.id]
+  });
+  return {
+    id: created.id,
+    members,
+    name: partner.name,
+    avatar: partner.avatarURL
+  };
+};
 
 export const addMessage = async (conversationId, text) => {
-  const { uid } = auth().currentUser;
-  const timestamp = firestore.Timestamp.fromDate(new Date());
-  return conversationsRef
-    .doc(conversationId)
-    .collection("messages")
-    .add({ from: uid, text, timestamp })
-    .then(() =>
-      conversationsRef
-        .doc(conversationId)
-        .update({ lastFrom: uid, lastMessage: text, lastTimestamp: timestamp })
-    );
+  const { uid } = auth.currentUser;
+  const timestamp = Timestamp.fromDate(new Date());
+  const messagesRef = collection(conversationsRef, conversationId, "messages");
+  await addDoc(messagesRef, { from: uid, text, timestamp });
+  return updateDoc(doc(conversationsRef, conversationId), {
+    lastFrom: uid,
+    lastMessage: text,
+    lastTimestamp: timestamp
+  });
 };

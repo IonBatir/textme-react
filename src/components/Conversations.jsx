@@ -16,8 +16,7 @@ export default function Conversations({
   React.useEffect(
     () =>
       fetchPersonalConversations(
-        conversations =>
-          setConversations({ data: conversations, loading: false }),
+        items => setConversations({ data: items, loading: false }),
         error => {
           setConversations({ data: [], loading: false });
           alert(error);
@@ -27,33 +26,36 @@ export default function Conversations({
   );
 
   return (
-    <div class="inbox_people">
-      <div class="headind_srch">
-        <div class="recent_heading">
+    <div className="inbox_people">
+      <div className="headind_srch">
+        <div className="recent_heading">
           <h4>Recent</h4>
         </div>
         <SearchBar />
       </div>
-      <div class="inbox_chat">
+      <div className="inbox_chat">
         {conversations.data.map(conversation => (
           <div
+            key={conversation.id}
             onClick={() => selectConversation(conversation)}
-            class={`chat_list ${currentConversation === conversation &&
-              "active_chat"}`}
+            className={`chat_list ${
+              currentConversation === conversation ? "active_chat" : ""
+            }`}
           >
-            <div class="chat_people">
-              <div class="chat_img">
+            <div className="chat_people">
+              <div className="chat_img">
                 {conversation.avatar ? (
                   <img src={conversation.avatar} alt={conversation.name} />
                 ) : (
                   <img src={avatar} alt={conversation.name} />
                 )}
               </div>
-              <div class="chat_ib">
+              <div className="chat_ib">
                 <h5>
                   {conversation.name}
-                  <span class="chat_date">
-                    {getFormatedDate(conversation.lastTimestamp)}
+                  <span className="chat_date">
+                    {conversation.lastTimestamp &&
+                      getFormatedDate(conversation.lastTimestamp)}
                   </span>
                 </h5>
                 <p>{conversation.lastMessage}</p>
